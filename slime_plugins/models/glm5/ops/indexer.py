@@ -2,6 +2,9 @@ import torch
 
 from .tilelang_indexer_bwd import indexer_bwd_interface
 from .tilelang_indexer_fwd import indexer_fwd_interface
+from .tilelang_fused_indexer_topk import two_kernel_indexer_topk
+
+USE_TWO_KERNEL_TOPK = True
 
 
 def pytorch_extract_topk_scores(logits, topk_indices, dim=-1):
@@ -25,13 +28,18 @@ class IndexerFunction(torch.autograd.Function):
         topk_indices: torch.Tensor | None = None,
     ):
         _, head_num, _ = index_q.shape
-        logits = indexer_fwd_interface(index_q, index_k, weights, cu_seqlen_ks, cu_seqlen_ke, clean_logits=True)
-        if topk_indices is None:
-            index_score, topk_indices = torch.topk(logits, topk, dim=-1)
-            topk_indices = topk_indices.to(torch.int32)
-            topk_indices = topk_indices.masked_fill(index_score == -torch.inf, -1)
 
-        index_score = pytorch_extract_topk_scores(logits, topk_indices)
+        if USE_TWO_KERNEL_TOPK and topk_indices is None:
+            index_score, topk_indices = two_kernel_indexer_topk(
+                index_q, index_k, weights, cu_seqlen_ks, cu_seqlen_ke, topk,
+            )
+        else:
+            logits = indexer_fwd_interface(index_q, index_k, weights, cu_seqlen_ks, cu_seqlen_ke, clean_logits=True)
+            if topk_indices is None:
+                index_score, topk_indices = torch.topk(logits, topk, dim=-1)
+                topk_indices = topk_indices.to(torch.int32)
+                topk_indices = topk_indices.masked_fill(index_score == -torch.inf, -1)
+            index_score = pytorch_extract_topk_scores(logits, topk_indices)
 
         ctx.save_for_backward(index_q, index_k, weights, cu_seqlen_ks, cu_seqlen_ke, topk_indices)
         ctx.topk = topk
